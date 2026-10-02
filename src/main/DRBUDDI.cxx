@@ -1684,8 +1684,8 @@ void DRBUDDI::Step1_RigidRegistration()
         RigidTransformType::Pointer rigid_trans=nullptr;
         (*stream)<<"CC sim: " << CC_val << " " << "transCC: "<< params1<<std::endl;
         (*stream)<<"MI sim: " << MI_val << " " << "transMI: "<< params2<<std::endl;
-        (*stream)<<"MI vs CC diff: "<< diff<<std::endl;
-        if(diff<0.005)
+        (*stream)<<"MI vs CC diff: "<< diff<<" (tolerance "<<parser->getStructuralRigidTolerance()<<")"<<std::endl;
+        if(diff<parser->getStructuralRigidTolerance())
             if(CC_val<MI_val)
                 rigid_trans=rigid_trans1;
             else

@@ -1288,8 +1288,8 @@ void TORTOISE::AlignB0ToReorientation()
                 RigidTransformType::Pointer rigid_trans=nullptr;
                 (*stream)<<"CC sim: " << CC_val << " " << "transCC: "<< params1<<std::endl;
                 (*stream)<<"MI sim: " << MI_val << " " << "transMI: "<< params2<<std::endl;
-                (*stream)<<"MI vs CC diff: "<< diff<<std::endl;
-                if(diff<0.005)
+                (*stream)<<"MI vs CC diff: "<< diff<<" (tolerance "<<parser->getStructuralRigidTolerance()<<")"<<std::endl;
+                if(diff<parser->getStructuralRigidTolerance())
                     if(CC_val<MI_val)
                         b0_to_str_trans=rigid_trans1;
                     else
@@ -1451,7 +1451,9 @@ void TORTOISE::AlignB0ToReorientation()
 
                 std::string new_metric_type="MI";
                 rigid_trans2=MultiStartRigidSearch(str2,b02,new_metric_type);
-                b0_to_str_trans= RigidRegisterImagesEuler( target_img, b0_img, new_metric_type  ,parser->getRigidLR()/2.,rigid_trans2);
+                // Initial transform must go to in_trans, not the bool gd (same fix as DRBUDDI.cxx;
+                // still unfixed upstream as of 1ffb8f3).
+                b0_to_str_trans= RigidRegisterImagesEuler( target_img, b0_img, new_metric_type  ,parser->getRigidLR()/2.,true,rigid_trans2);
             }
         }
 
