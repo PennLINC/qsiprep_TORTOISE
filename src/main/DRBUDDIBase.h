@@ -43,6 +43,14 @@ public:
 
     void SetMaskImg(ImageType3D::Pointer mi){this->main_mask_img=mi;}
 
+    // Public: TORTOISE's own b=0-to-structural alignment uses them too
+    ImageType3D::Pointer PreprocessImage(  ImageType3D::ConstPointer  inputImage,
+                                         ImageType3D::PixelType lowerScaleValue,
+                                         ImageType3D::PixelType upperScaleValue,
+                                         float winsorizeLowerQuantile, float winsorizeUpperQuantile,
+                                         ImageType3D::ConstPointer histogramMatchSourceImage=nullptr );
+    double ComputeCCSimilarity(ImageType3D::Pointer fixed_img, ImageType3D::Pointer moving_img, itk::Transform<double,3>::Pointer trans=nullptr);
+
 
 protected:            //Subfunctions the main processing functions use
     void CreateCorrectionImage(std::string nii_filename,ImageType3D::Pointer &b0_img, ImageType3D::Pointer &FA_img);
@@ -54,6 +62,12 @@ protected:            //Subfunctions the main processing functions use
     ImageType3D::Pointer JacobianTransformImage(ImageType3D::Pointer img,DisplacementFieldType::Pointer field,ImageType3D::Pointer ref_img);
     InternalMatrixType ComputeJacobianAtIndex(DisplacementFieldType::Pointer disp_field, DisplacementFieldType::IndexType index);
     double  ComputeJacobianDetAtIndex(DisplacementFieldType::Pointer disp_field, DisplacementFieldType::IndexType index, int phase);
+
+    // Rigidly register a structural image to a b=0 (b0_img fixed, str_img_orig moving). CC and MI are
+    // both run; when they agree within --DRBUDDI_structural_rigid_tolerance, the better-correlated one
+    // is kept, otherwise a multi-metric multistart runs and the best-correlated result is kept. Shared
+    // by DRBUDDI and EPIREG so every structural-to-b=0 rigid gets the same checks.
+    RigidTransformType::Pointer RegisterStructuralToB0(ImageType3D::Pointer b0_img, ImageType3D::Pointer str_img_orig);
 
 
 public:                    //Main processing functions
