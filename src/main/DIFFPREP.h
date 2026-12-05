@@ -79,6 +79,9 @@ private:
     std::vector<CompositeTransformType::Pointer>  dwi_transforms;
     std::vector<std::vector<OkanQuadraticTransformType::Pointer> > s2v_transformations;
     std::vector<ImageType3D::Pointer> native_weight_img;
+    // With outlier replacement and no s2v: each raw volume with its outliers replaced,
+    // before the motion & eddy resampling. Written as _native_repol.nii.
+    std::vector<ImageType3D::Pointer> native_repol_dwis;
 
     int b0_vol_id;
     std::string PE_string;

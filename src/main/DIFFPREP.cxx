@@ -1956,6 +1956,7 @@ void DIFFPREP::WriteOutputFiles()
     fs::path mot_eddy_inc_path = proc_path2 / (basename + std::string("_moteddy_inc.nii"));    
     fs::path native_weight_path = proc_path2 / (basename + std::string("_native_weight.nii"));    
     fs::path native_snyth_nm= proc_path2 / (basename + std::string("_native_native_synth.nii"));
+    fs::path native_repol_path= proc_path2 / (basename + std::string("_native_repol.nii"));
 
     for(int v=0;v<Nvols;v++)
     {
@@ -1966,6 +1967,8 @@ void DIFFPREP::WriteOutputFiles()
             write_3D_image_to_4D_file<ImageType3D::PixelType>(this->native_weight_img[v],native_weight_path.string(), v,Nvols);            
             write_3D_image_to_4D_file<float>(native_native_synth_dwis[v],native_snyth_nm.string(),v,Nvols);
         }
+        if(this->native_repol_dwis.size())
+            write_3D_image_to_4D_file<ImageType3D::PixelType>(this->native_repol_dwis[v],native_repol_path.string(),v,Nvols);
     }
     std::ofstream outbmtxtfile(mot_eddy_bmtxt_path.string());
     outbmtxtfile<<rot_Bmatrix;
@@ -2104,6 +2107,9 @@ std::vector<ImageType3D::Pointer> DIFFPREP::TransformRepolData(std::string nii_f
     {
         if(correction_mode!="off")
         {
+            if(native_inclusion_img.size())
+                this->native_repol_dwis.resize(Nvols);
+
             #pragma omp parallel for
             for(int vol=0;vol<Nvols;vol++)
             {
@@ -2111,8 +2117,7 @@ std::vector<ImageType3D::Pointer> DIFFPREP::TransformRepolData(std::string nii_f
                 int NITK=TORTOISE::GetAvailableITKThreadFor();
 
                 ImageType3D::Pointer orig_dwi= raw_data[vol];
-                // Replace the outliers in the raw data with estimated values
-                // This is only for the temp intermediate file for debugging/reporting
+                // Replace the outliers in the raw data with estimated values, then resample it
                 itk::ImageRegionIteratorWithIndex<ImageType3D> it2(orig_dwi,orig_dwi->GetLargestPossibleRegion());
                 for(it2.GoToBegin();!it2.IsAtEnd();++it2)
                 {
@@ -2123,6 +2128,8 @@ std::vector<ImageType3D::Pointer> DIFFPREP::TransformRepolData(std::string nii_f
                             it2.Set(this->native_native_synth_dwis[vol]->GetPixel(ind3));
                     }
                 }
+                if(native_inclusion_img.size())
+                    this->native_repol_dwis[vol]= orig_dwi;
                 ImageType3D::Pointer orig_dwiDP= ChangeImageHeaderToDP<ImageType3D>(orig_dwi);
 
                 using ResampleImageFilterType= itk::ResampleImageFilter<ImageType3D, ImageType3D> ;
