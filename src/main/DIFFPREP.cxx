@@ -2133,15 +2133,24 @@ std::vector<ImageType3D::Pointer> DIFFPREP::TransformRepolData(std::string nii_f
                 ImageType3D::Pointer orig_dwiDP= ChangeImageHeaderToDP<ImageType3D>(orig_dwi);
 
                 using ResampleImageFilterType= itk::ResampleImageFilter<ImageType3D, ImageType3D> ;
+                using InterpolatorType= itk::BSplineInterpolateImageFunction<ImageType3D,double> ;
+                InterpolatorType::Pointer interp = InterpolatorType::New();
+                interp->SetSplineOrder(3);
                 ResampleImageFilterType::Pointer resampleFilter = ResampleImageFilterType::New();
                 resampleFilter->SetOutputParametersFromImage(orig_dwiDP);
                 resampleFilter->SetInput(orig_dwiDP);
+                resampleFilter->SetInterpolator(interp);
                 resampleFilter->SetTransform(this->dwi_transforms[vol]);
                 resampleFilter->SetNumberOfWorkUnits(NITK);
                 resampleFilter->Update();
                 final_data[vol]= resampleFilter->GetOutput();
                 final_data[vol]->SetDirection(orig_dwi->GetDirection());
                 final_data[vol]->SetOrigin(orig_dwi->GetOrigin());
+                // Cubic B-splines overshoot at sharp edges; the signal cannot be negative
+                itk::ImageRegionIteratorWithIndex<ImageType3D> it(final_data[vol],final_data[vol]->GetLargestPossibleRegion());
+                for(it.GoToBegin();!it.IsAtEnd();++it)
+                    if(it.Get()<0)
+                        it.Set(0);
 
                 TORTOISE::DisableOMPThread();
             } //for vol
