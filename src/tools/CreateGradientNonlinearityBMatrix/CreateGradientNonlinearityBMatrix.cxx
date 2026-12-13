@@ -10,6 +10,28 @@
 #include "../tools/gradnonlin/mk_displacementMaps.h"
 #include "../tools/DRTAMAS/DRTAMAS_utilities_cp.h"
 
+#include "itkCompositeTransform.h"
+#include "itkDisplacementFieldTransform.h"
+#include "itkIdentityTransform.h"
+#include "itkImageRegionConstIteratorWithIndex.h"
+#include "itkMatrixOffsetTransformBase.h"
+#include "itkOutputWindow.h"
+#include "itkTransformFactory.h"
+#include "itkTransformFileReader.h"
+
+#include <atomic>
+#include <cstring>
+
+
+using PointTransformType = itk::Transform<double,3,3>;
+
+// Maps a point of the final image, and the L matrix there, back to the initial (native) image.
+struct FinalToNative
+{
+    PointTransformType::ConstPointer points;
+    InternalMatrixType rotation;
+};
+
 
 InternalMatrixType  pixel_bmatrix(const GradCoef &E, ImageType3D::PointType point,const vnl_vector<double> &norms)
 {
@@ -323,7 +345,7 @@ DisplacementFieldType::PixelType  GradWarpDispAtPoint(GradCoef &E,ImageType3D::P
 
 
 std::vector<ImageType3D::Pointer>
-ComputeLImgFromCoeffs(ImageType3D::Pointer final_b0, ImageType3D::Pointer initial_b0, TORTOISE::OkanQuadraticTransformType ::Pointer rigid_trans, std::string coeffs_file, bool is_GE)
+ComputeLImgFromCoeffs(ImageType3D::Pointer final_b0, ImageType3D::Pointer initial_b0, const FinalToNative &final_to_native, std::string coeffs_file, bool is_GE)
 {
     GRADCAL *grads =new GRADCAL(coeffs_file);
     GradCoef E= grads->get_struct();
@@ -443,9 +465,7 @@ ComputeLImgFromCoeffs(ImageType3D::Pointer final_b0, ImageType3D::Pointer initia
                 // Get the point the b0 physical space
                 ImageType3D::PointType pt,pt_trans;
                 final_b0->TransformIndexToPhysicalPoint(ind3,pt);
-                pt_trans=pt;
-                if(rigid_trans)
-                    pt_trans=rigid_trans->TransformPoint(pt);
+                pt_trans=final_to_native.points->TransformPoint(pt);
 
                 itk::ContinuousIndex<double,3> cind;
                 first_vol->TransformPhysicalPointToContinuousIndex(pt_trans,cind);
@@ -499,12 +519,9 @@ ComputeLImgFromCoeffs(ImageType3D::Pointer final_b0, ImageType3D::Pointer initia
 
                 }
 
-                if(rigid_trans)
-                {                    
-                    Lmat= first_vol_grad->GetDirection().GetVnlMatrix() *Lmat * first_vol_grad->GetDirection().GetTranspose();
-                    Lmat= rigid_trans->GetMatrix().GetTranspose() *Lmat * rigid_trans->GetMatrix().GetVnlMatrix();
-                    Lmat = final_b0->GetDirection().GetTranspose() *Lmat* final_b0->GetDirection().GetVnlMatrix();
-                }
+                Lmat= first_vol_grad->GetDirection().GetVnlMatrix() *Lmat * first_vol_grad->GetDirection().GetTranspose();
+                Lmat= final_to_native.rotation.transpose() *Lmat * final_to_native.rotation;
+                Lmat = final_b0->GetDirection().GetTranspose() *Lmat* final_b0->GetDirection().GetVnlMatrix();
 
                 //convert to HCP format ordering of tensor elements
                 Lmat=Lmat.transpose();
@@ -532,7 +549,7 @@ ComputeLImgFromCoeffs(ImageType3D::Pointer final_b0, ImageType3D::Pointer initia
 
 
 
-std::vector<ImageType3D::Pointer> ComputeLImgFromField(ImageType3D::Pointer final_b0, ImageType3D::Pointer initial_b0, TORTOISE::OkanQuadraticTransformType::Pointer rigid_trans, DisplacementFieldType::Pointer gw_field, bool is_GE)
+std::vector<ImageType3D::Pointer> ComputeLImgFromField(ImageType3D::Pointer final_b0, ImageType3D::Pointer initial_b0, const FinalToNative &final_to_native, DisplacementFieldType::Pointer gw_field, bool is_GE)
 {
     ImageType3D::Pointer first_vol_grad=initial_b0;
     ImageType3D::Pointer first_vol=initial_b0;
@@ -578,9 +595,7 @@ std::vector<ImageType3D::Pointer> ComputeLImgFromField(ImageType3D::Pointer fina
                 // Get the point the b0 physical space
                 ImageType3D::PointType pt,pt_trans;
                 final_b0->TransformIndexToPhysicalPoint(ind3,pt);
-                pt_trans=pt;
-                if(rigid_trans)
-                    pt_trans=rigid_trans->TransformPoint(pt);
+                pt_trans=final_to_native.points->TransformPoint(pt);
 
 
                 itk::ContinuousIndex<double,3> cind;
@@ -618,12 +633,9 @@ std::vector<ImageType3D::Pointer> ComputeLImgFromField(ImageType3D::Pointer fina
                     A= first_vol->GetDirection().GetTranspose() *  A  * first_vol->GetDirection().GetVnlMatrix();
                 }
 
-                if(rigid_trans)
-                {
-                    A= first_vol->GetDirection().GetVnlMatrix() *A;
-                    A= rigid_trans->GetMatrix().GetTranspose() *A;
-                    A = final_b0->GetDirection().GetTranspose() *A;
-                }
+                A= first_vol->GetDirection().GetVnlMatrix() *A * first_vol->GetDirection().GetTranspose();
+                A= final_to_native.rotation.transpose() *A * final_to_native.rotation;
+                A = final_b0->GetDirection().GetTranspose() *A * final_b0->GetDirection().GetVnlMatrix();
                 //convert to HCP format ordering of tensor elements
                 A=A.transpose();
 
@@ -650,6 +662,150 @@ std::vector<ImageType3D::Pointer> ComputeLImgFromField(ImageType3D::Pointer fina
 
 
 
+// Counts the ITK warnings that report a metric evaluated where the two images no longer overlap.
+class OverlapWarningCounter : public itk::OutputWindow
+{
+public:
+    using Self = OverlapWarningCounter;
+    using Pointer = itk::SmartPointer<Self>;
+    itkNewMacro(Self);
+
+    itk::OutputWindow::Pointer forward;
+    std::atomic<int> count{0};
+
+    void DisplayText(const char * text) override
+    {
+        forward->DisplayText(text);
+    }
+    void DisplayWarningText(const char * text) override
+    {
+        if(std::strstr(text,"No valid points"))
+            count++;
+        forward->DisplayWarningText(text);
+    }
+};
+
+
+double FractionInsideInitial(ImageType3D::Pointer final_b0, ImageType3D::Pointer initial_b0, const PointTransformType * points)
+{
+    long nonzero=0, inside=0;
+    itk::ImageRegionConstIteratorWithIndex<ImageType3D> it(final_b0,final_b0->GetLargestPossibleRegion());
+    for(it.GoToBegin();!it.IsAtEnd();++it)
+    {
+        if(it.Get()==0)
+            continue;
+        nonzero++;
+        ImageType3D::PointType pt;
+        final_b0->TransformIndexToPhysicalPoint(it.GetIndex(),pt);
+        itk::ContinuousIndex<double,3> cind;
+        initial_b0->TransformPhysicalPointToContinuousIndex(points->TransformPoint(pt),cind);
+        if(initial_b0->GetLargestPossibleRegion().IsInside(cind))
+            inside++;
+    }
+    return nonzero ? double(inside)/nonzero : 0;
+}
+
+
+FinalToNative RegisterFinalToNative(ImageType3D::Pointer final_b0, ImageType3D::Pointer initial_b0)
+{
+    std::cout<<"Registering the initial b=0 to the final b=0 image."<<std::endl;
+
+    itk::OutputWindow::Pointer previous_window = itk::OutputWindow::GetInstance();
+    OverlapWarningCounter::Pointer counter = OverlapWarningCounter::New();
+    counter->forward = previous_window;
+    itk::OutputWindow::SetInstance(counter);
+    TORTOISE::OkanQuadraticTransformType::Pointer rigid_trans= RigidRegisterImages(final_b0,initial_b0);
+    itk::OutputWindow::SetInstance(previous_window);
+
+    // The final image is resampled from the initial one, so under the right transform its
+    // nonzero voxels all map inside the initial image.
+    double inside = FractionInsideInitial(final_b0,initial_b0,rigid_trans);
+    std::cout<<"After registration, "<<100*inside<<"% of the final image's nonzero voxels map inside the initial image."<<std::endl;
+    if(counter->count>0 || inside<0.9)
+    {
+        std::cerr<<"WARNING: The registration of the initial b=0 to the final b=0 failed.";
+        if(counter->count>0)
+            std::cerr<<" It lost the overlap between the images in "<<counter->count<<" metric evaluations.";
+        if(inside<0.9)
+            std::cerr<<" Only "<<100*inside<<"% of the final image's nonzero voxels map inside the initial image.";
+        std::cerr<<" The gradient deviation tensors are placed and rotated with this registration and are probably wrong."
+                 <<" Give the transforms that relate the two images with --transform instead."<<std::endl;
+    }
+
+    FinalToNative final_to_native;
+    final_to_native.points = rigid_trans.GetPointer();
+    final_to_native.rotation = rigid_trans->GetMatrix().GetVnlMatrix();
+    return final_to_native;
+}
+
+
+PointTransformType::Pointer ReadTransform(const std::string &name, bool invert)
+{
+    PointTransformType::Pointer trans;
+    if(name.find(".nii")!=std::string::npos)
+    {
+        auto field_trans = itk::DisplacementFieldTransform<double,3>::New();
+        field_trans->SetDisplacementField(readImageD<DisplacementFieldType>(name));
+        trans = field_trans;
+    }
+    else
+    {
+        itk::TransformFactory<itk::MatrixOffsetTransformBase<double,3,3> >::RegisterTransform();
+        auto reader = itk::TransformFileReaderTemplate<double>::New();
+        reader->SetFileName(name);
+        reader->Update();
+        trans = dynamic_cast<PointTransformType *>(reader->GetTransformList()->front().GetPointer());
+    }
+    if(!trans)
+    {
+        std::cerr<<"Could not read a 3D transform from "<<name<<std::endl;
+        exit(EXIT_FAILURE);
+    }
+    if(invert)
+    {
+        PointTransformType::Pointer inverse = trans->GetInverseTransform();
+        if(!inverse)
+        {
+            std::cerr<<"The transform in "<<name<<" cannot be inverted."<<std::endl;
+            exit(EXIT_FAILURE);
+        }
+        trans = inverse;
+    }
+    return trans;
+}
+
+
+FinalToNative ReadFinalToNative(const std::vector<std::pair<std::string,bool> > &names)
+{
+    // antsApplyTransforms applies the first transform it is given to a point of the
+    // final image first; a CompositeTransform applies the last one added first.
+    auto composite = itk::CompositeTransform<double,3>::New();
+    for(auto name=names.rbegin();name!=names.rend();++name)
+    {
+        if(name->first!="identity")
+            composite->AddTransform(ReadTransform(name->first,name->second));
+    }
+    composite->FlattenTransformQueue();
+
+    InternalMatrixType linear; linear.set_identity();
+    for(unsigned int n=0;n<composite->GetNumberOfTransforms();n++)
+    {
+        auto matrix_trans = dynamic_cast<const itk::MatrixOffsetTransformBase<double,3,3> *>(composite->GetNthTransformConstPointer(n));
+        if(matrix_trans)
+            linear = linear * matrix_trans->GetMatrix().GetVnlMatrix();
+    }
+
+    FinalToNative final_to_native;
+    final_to_native.points = composite.GetPointer();
+    final_to_native.rotation = ComputeRotationFromAffine(linear);
+    std::cout<<"Using the given transforms instead of a registration. Rotation from the final to the initial image:"<<std::endl
+             <<final_to_native.rotation<<std::endl;
+    if((linear - final_to_native.rotation).absolute_value_max() > 1E-4)
+        std::cout<<"The linear transforms also scale or shear; the L matrices are rotated by their closest rotation."<<std::endl;
+    return final_to_native;
+}
+
+
 int main(int argc, char*argv[])
 {
     CreateGradientNonlinearityBMatrix_PARSER* parser = new     CreateGradientNonlinearityBMatrix_PARSER( argc , argv );
@@ -661,20 +817,21 @@ int main(int argc, char*argv[])
     std::string nonlinearity_file_name = parser->getNonlinearity();
 
 
-    using OkanQuadraticTransformType=TORTOISE::OkanQuadraticTransformType;
-    OkanQuadraticTransformType::Pointer rigid_trans= OkanQuadraticTransformType::New();
-    rigid_trans->SetPhase("vertical");
-    rigid_trans->SetIdentity();
+    std::vector<std::pair<std::string,bool> > transform_names = parser->getTransforms();
 
-
+    FinalToNative final_to_native;
+    final_to_native.points = itk::IdentityTransform<double,3>::New().GetPointer();
+    final_to_native.rotation.set_identity();
 
     ImageType3D::Pointer final_b0 = readImageD<ImageType3D>(final_img_name);
     ImageType3D::Pointer initial_b0=final_b0;
     if(initial_img_name!="")
     {
         initial_b0 = readImageD<ImageType3D>(initial_img_name);
-        std::cout<<"Registering the initial b=0 to the final b=0 image."<<std::endl;
-        rigid_trans= RigidRegisterImages(final_b0,initial_b0);
+        if(transform_names.size())
+            final_to_native= ReadFinalToNative(transform_names);
+        else
+            final_to_native= RegisterFinalToNative(final_b0,initial_b0);
     }
 
 
@@ -684,13 +841,13 @@ int main(int argc, char*argv[])
     if(nonlinearity_file_name.find(".nii")!=std::string::npos)
     {
         gradwarp_field_inv = readImageD<DisplacementFieldType>(nonlinearity_file_name);
-        graddev_vbmat_img= ComputeLImgFromField(final_b0,initial_b0,rigid_trans,gradwarp_field_inv,isGE);
+        graddev_vbmat_img= ComputeLImgFromField(final_b0,initial_b0,final_to_native,gradwarp_field_inv,isGE);
         outname=outname + "_f.nii";
     }
     else
     {
         gradwarp_field_inv= mk_displacement(nonlinearity_file_name,initial_b0,isGE);
-        graddev_vbmat_img= ComputeLImgFromCoeffs(final_b0,initial_b0,rigid_trans,nonlinearity_file_name,isGE);
+        graddev_vbmat_img= ComputeLImgFromCoeffs(final_b0,initial_b0,final_to_native,nonlinearity_file_name,isGE);
         outname=outname + "_c.nii";
     }
 

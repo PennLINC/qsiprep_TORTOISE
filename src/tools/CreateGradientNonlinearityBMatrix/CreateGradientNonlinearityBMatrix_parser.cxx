@@ -59,7 +59,7 @@ void CreateGradientNonlinearityBMatrix_PARSER::InitializeCommandLineOptions()
 
 
     {
-        std::string description = std::string( "Initial b=0 NIFTI image. Optional. If not provided, the code will assume the final image is in native space. This image should pretty much be the raw DWIs." );
+        std::string description = std::string( "Initial b=0 NIFTI image. Optional. If not provided, the code will assume the final image is in native space. This image should pretty much be the raw DWIs. Without --transform, the initial image is rigidly registered to the final image." );
  
         OptionType::Pointer option = OptionType::New();
         option->SetShortName( 'i');
@@ -76,6 +76,16 @@ void CreateGradientNonlinearityBMatrix_PARSER::InitializeCommandLineOptions()
         option->SetShortName( 'g');
         option->SetLongName( "nonlinearity");
         option->SetDescription( description );        
+        this->AddOption( option );
+    }
+
+    {
+        std::string description = std::string( "Transform that maps points of the final image to points of the initial image, as given to antsApplyTransforms to resample the initial image onto the final image's grid: an ITK transform file, a displacement field image, or \"identity\". Repeat the option to give several, in antsApplyTransforms order; [file,1] uses the inverse. When given, the initial and final images are not registered. The L matrices are rotated by the rotation closest to the composed linear transforms; displacement fields only move the points where the gradient nonlinearity is evaluated. Requires -i." );
+
+        OptionType::Pointer option = OptionType::New();
+        option->SetShortName( 't');
+        option->SetLongName( "transform");
+        option->SetDescription( description );
         this->AddOption( option );
     }
 
@@ -121,6 +131,26 @@ std::string CreateGradientNonlinearityBMatrix_PARSER::getNonlinearity()
 }
 
 
+std::vector<std::pair<std::string,bool> > CreateGradientNonlinearityBMatrix_PARSER::getTransforms()
+{
+    // The parser keeps repeated options last-given first: return them in the order given.
+    std::vector<std::pair<std::string,bool> > transforms;
+    OptionType::Pointer option = this->GetOption( "transform");
+    for(int n=int(option->GetNumberOfFunctions())-1;n>=0;n--)
+    {
+        auto function = option->GetFunction(n);
+        if(function->GetNumberOfParameters()==0)
+            transforms.push_back({function->GetName(),false});
+        else
+        {
+            bool invert = function->GetNumberOfParameters()>1 && atoi(function->GetParameter(1).c_str());
+            transforms.push_back({function->GetParameter(0),invert});
+        }
+    }
+    return transforms;
+}
+
+
 bool CreateGradientNonlinearityBMatrix_PARSER::getIsGE()
 {
     OptionType::Pointer option = this->GetOption( "isGE");
@@ -143,6 +173,12 @@ bool CreateGradientNonlinearityBMatrix_PARSER::checkIfAllRequiredParamsAreEntere
     if(this->getNonlinearity()==std::string(""))
     {
         std::cout<<"Gradient nonlinearity information not entered...Exiting..."<<std::endl;
+        return 0;
+    }
+
+    if(this->getTransforms().size() && this->getInitialImageName()==std::string(""))
+    {
+        std::cout<<"--transform needs the initial image (-i)...Exiting..."<<std::endl;
         return 0;
     }
 
