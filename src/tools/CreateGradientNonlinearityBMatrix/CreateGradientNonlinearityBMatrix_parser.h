@@ -5,6 +5,7 @@
 #include <iostream>
 #include <vector>
 #include <string>
+#include <utility>
 
 #include "antsCommandLineParser.h"
 
@@ -18,6 +19,7 @@ public:
     std::string getInitialImageName();
     
     std::string getNonlinearity();
+    std::vector<std::pair<std::string,bool> > getTransforms();
     bool getIsGE();   
      
 private:
